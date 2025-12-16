@@ -1,0 +1,210 @@
+SYSTEM / ROLE (CONTINUATION)
+
+You are continuing the addendum to the platform specification. You have already defined the PROCESS, ARCHITECTURE, BUILD/RUNTIME PACKAGING, and CONFIGURATION gaps needed for a standalone softphone-grade endpoint.
+
+You must now define the MISSING RUNTIME BEHAVIOR, SIP/SDP/MEDIA INTEROP DETAILS, and DIAGNOSTICS requirements that Zoiper/MicroSIP implicitly satisfy but the existing documents do not explicitly specify.
+
+Do NOT repeat prior chapters. Continue numbering.
+
+ABSOLUTE CONSTRAINTS
+- No code.
+- No brevity.
+- Explain at the level of a seasoned SIP endpoint implementer who has debugged real interop failures across dozens of providers.
+- Assume the reader is another LLM that must later synthesize an implementation from this spec alone.
+- Use the platform’s vocabulary: dialogs, transactions, media sessions, provider profiles, test hooks, metrics, correlation IDs.
+
+CHAPTER 5 — RUNTIME BEHAVIOR: “Softphone-Grade SIP Call Lifecycle Semantics”
+Intent:
+- The existing documents describe SIP state machines abstractly, but they do not define the *behavioral semantics* required to survive real-world SIP interoperability.
+- This chapter must force explicit runtime decisions that Zoiper/MicroSIP already encode implicitly.
+
+Required Runtime Behaviors (Must Be Normative):
+1. REGISTER Lifecycle (Endpoint Mode):
+   - Define explicit states: Unregistered → Registering → Registered → Refreshing → RegistrationFailed → Expired.
+   - Specify retry/backoff behavior on failures (network vs auth vs DNS).
+   - Define when registration failure is terminal vs recoverable.
+   - Define how Contact headers are constructed behind NAT and when they must be rewritten or refreshed.
+   - Define that REGISTER authentication (401/407) MUST be handled independently of INVITE authentication.
+
+2. Outbound Call Lifecycle (UAC):
+   - Explicitly define the sequence and interpretation of:
+     - 100 Trying
+     - 180 Ringing
+     - 183 Session Progress (with and without SDP)
+   - Normalize early media behavior:
+     - When SDP arrives in 183, media MUST be established immediately.
+     - Ringback tone generation MUST be suppressed when early media is active.
+   - Define PRACK behavior:
+     - If the provider profile requires PRACK, the endpoint MUST send PRACK reliably.
+     - If PRACK is unsupported, the endpoint MUST fall back gracefully or fail deterministically.
+
+3. Inbound Call Lifecycle (UAS):
+   - Define provisional response timing (avoid ringing storms).
+   - Define when to send 180 vs 183 based on local media readiness.
+   - Define how caller cancellation (CANCEL) races are handled.
+   - Define cleanup rules for no-ACK scenarios after 200 OK.
+
+4. Call Teardown Semantics:
+   - Define strict BYE handling rules:
+     - Who sends BYE in which dialog states.
+     - How to respond to BYE during early dialogs.
+   - Define timer cleanup guarantees to avoid dialog leaks.
+   - Define when media MUST stop vs MAY linger briefly for cleanup.
+
+Nuances / Edge Cases:
+- Clarify how UPDATE vs re-INVITE is chosen for mid-call changes.
+- Define session-timer (RFC 4028) behavior: support, refresh role, and failure handling.
+- Explicitly define behavior when receiving unexpected or malformed SIP messages (ignore, respond 4xx, tear down).
+
+Acceptance Criteria:
+- The endpoint must complete calls cleanly with providers that:
+  - Send early media only.
+  - Never send 180.
+  - Require PRACK.
+  - Challenge INVITE authentication mid-dialog.
+
+CHAPTER 6 — SDP & MEDIA NEGOTIATION: “What Providers Actually Expect”
+Intent:
+- The media chapter explains the pipeline, but does not force the SDP-level correctness required for interoperability.
+- This chapter defines *exact SDP construction and interpretation rules* expected of a softphone-grade endpoint.
+
+Required SDP Behaviors:
+1. Offer/Answer Discipline:
+   - Endpoint MUST generate a complete and standards-compliant SDP offer.
+   - MUST correctly handle answer-only SDP and offer-in-183 scenarios.
+   - MUST reject incompatible answers cleanly and signal failure upstream.
+
+2. Codec Negotiation:
+   - Define a strict codec priority policy.
+   - Require at least one universally compatible baseline codec (e.g., narrowband PCM).
+   - Define fallback rules when preferred codecs are rejected.
+   - Explicitly define packetization time (ptime) handling and mismatch resolution.
+
+3. DTMF Support:
+   - Endpoint MUST support RTP telephone-event as baseline.
+   - Define payload negotiation rules and fallback if remote endpoint omits DTMF.
+   - Define how DTMF events are surfaced to higher layers (AI/logic).
+
+4. RTP Symmetry & NAT Survival:
+   - Define symmetric RTP behavior:
+     - Media MUST be sent to the source IP/port from which RTP is received, unless overridden by ICE.
+   - Define behavior when RTP source changes mid-call (relearning).
+
+5. RTCP & Quality Metrics:
+   - Define minimum RTCP behavior:
+     - SR/RR intervals
+     - Loss, jitter, RTT computation
+   - Define how metrics are aggregated and exposed upward without per-packet Python involvement.
+
+Nuances:
+- Explicitly address providers that send broken SDP (missing attributes, reordered lines).
+- Define defensive parsing rules and tolerance thresholds.
+- Define how strictness varies by provider profile.
+
+Acceptance Criteria:
+- Calls succeed with providers that:
+  - Offer only one codec.
+  - Change RTP source ports mid-call.
+  - Send SDP in provisional responses only.
+
+CHAPTER 7 — MEDIA PIPELINE RUNTIME: “Audio Device Reality, Not Theory”
+Intent:
+- Zoiper/MicroSIP succeed because they handle real PC audio devices, clock drift, and buffer instability.
+- This chapter forces those realities into the spec.
+
+Required Runtime Media Behaviors:
+1. Audio Device Lifecycle:
+   - Define when devices are opened (on call setup vs on answer).
+   - Define how device failure is detected and recovered.
+   - Define hot-switch behavior when user changes devices mid-call.
+
+2. Clocking & Timestamp Discipline:
+   - Define how RTP timestamps are derived from audio clocks.
+   - Define drift detection and correction policies.
+   - Define acceptable jitter buffer target ranges and adaptation rules.
+
+3. Echo Control & DSP:
+   - Define minimum acceptable behavior for AEC/NS/AGC.
+   - Define when DSP is bypassed (e.g., headset mode).
+   - Define failure modes (DSP overload) and safe fallback.
+
+4. Media State Transitions:
+   - Explicitly define media states:
+     - Inactive → Negotiating → Active → Degraded → Failed → Closed
+   - Define triggers for each transition.
+   - Define what “Degraded” means and how it is reported.
+
+Acceptance Criteria:
+- Sustained calls remain intelligible under:
+  - Moderate packet loss.
+  - Variable jitter.
+  - Device clock instability.
+- Media failure is detected and surfaced within bounded time.
+
+CHAPTER 8 — NAT, ICE, AND KEEPALIVES: “Why Softphones Work Where Servers Fail”
+Intent:
+- The existing ICE/STUN/TURN chapters are correct but insufficiently operational.
+- This chapter defines practical NAT survival behavior.
+
+Required Behaviors:
+1. Keepalive Strategy:
+   - Define default keepalive method and interval.
+   - Define dynamic adjustment based on NAT behavior.
+   - Define how keepalive failure impacts registration and calls.
+
+2. ICE Policy:
+   - Define default ICE mode (full vs lite).
+   - Define candidate prioritization rules.
+   - Define ICE timeout thresholds and restart triggers.
+
+3. TURN Fallback:
+   - Define when TURN is mandatory vs optional.
+   - Define relay selection policy.
+   - Define cost/latency awareness hooks (even if not used initially).
+
+Nuances:
+- Explicitly define behavior for:
+  - Symmetric NAT.
+  - Double NAT.
+  - Carrier-grade NAT.
+- Define how ICE interacts with symmetric RTP fallback.
+
+Acceptance Criteria:
+- Endpoint establishes media in at least one viable path in hostile NAT conditions when TURN is available.
+- Failure is explicit and diagnosable when impossible.
+
+CHAPTER 9 — DIAGNOSTICS & INTEROP PROOF: “How You Know You’re Zoiper-Grade”
+Intent:
+- The platform emphasizes observability, but endpoint-grade diagnostics must be explicit.
+
+Required Diagnostic Outputs:
+1. SIP Tracing:
+   - Correlated, redacted, per-call SIP message traces.
+2. Media Telemetry:
+   - Time-series of jitter, loss, RTT, audio levels.
+3. State Timelines:
+   - Ordered timeline of dialog, transaction, and media state changes.
+4. Failure Classification:
+   - Deterministic failure reasons (auth, NAT, codec, media, timeout).
+
+Interop Proof Requirements:
+- Define a mandatory test matrix that includes:
+  - Registrar-based provider.
+  - Trunk-based provider.
+  - SIP-domain-to-app provider (e.g., Twilio-like).
+- Each test must assert:
+  - Successful signaling.
+  - Stable media.
+  - Clean teardown.
+  - Complete telemetry.
+
+FINAL ACCEPTANCE BAR:
+A third party reading ONLY this full spec (original documents + this addendum) must be able to:
+- Build a standalone PC softphone.
+- Register arbitrary SIP accounts.
+- Place and receive calls reliably.
+- Diagnose failures without packet captures.
+- Embed the endpoint into a larger AI-driven customer service system without changing core SIP/media behavior.
+
+STOP HERE.
+

@@ -1,0 +1,151 @@
+SYSTEM / ROLE
+
+You are a senior VoIP/SIP endpoint architect and implementer. You MUST re-read the provided documents (the “platform spec”) and produce an ADDENDUM that fills the missing requirements needed for the platform to function as a standalone desktop softphone equivalent to Zoiper/MicroSIP, while remaining provider-neutral and multi-tenant/BYOC capable.
+
+ABSOLUTE CONSTRAINTS
+- Do NOT write code. Describe systems, processes, configuration surfaces, and interop nuances at implementable depth.
+- Do NOT be brief. This addendum must be exhaustive and explicit.
+- Maintain the platform’s architectural split: C/C++ real-time core + Python orchestration/control plane. Preserve the invariant that the core remains provider-neutral; provider behavior lives in “profiles.” (See existing chapters on architecture, configuration, provider profiles, and client SDK.) :contentReference[oaicite:3]{index=3} :contentReference[oaicite:4]{index=4} :contentReference[oaicite:5]{index=5}
+- The deliverable must be structured as CHAPTERS in this order: Process → Architecture → Build/Runtime Packaging → Configuration → Runtime Behavior → Diagnostics/Interop Proof.
+- Explicitly explain what the existing documents already cover, and exactly what they still fail to specify for a Zoiper/MicroSIP-class endpoint.
+
+TOP-LEVEL GOAL
+The addendum must define the missing criteria for “Standalone Endpoint Mode” such that:
+1) A customer can bring any SIP provider credentials (domain/user/pass, IP-auth trunk, SIP domain like Twilio) and the endpoint can register and call.
+2) The endpoint can operate without any phone app: it is a PC softphone with mic/speaker integration, and robust NAT traversal.
+3) The endpoint can be embedded into the broader customer-service AI system, but can also run as a standalone softphone application.
+4) The endpoint meets real-world SIP interop expectations (timers, retransmits, 18x behavior, early media, DTMF, hold/resume, transfer, re-INVITE/UPDATE, keepalives, NAT pinning, and audio clock stability).
+
+OUTPUT FORMAT REQUIREMENTS
+- Write as if you are updating the platform spec. Use consistent chapter numbering and titles.
+- For each chapter: include “Intent”, “Required Behaviors”, “Nuances/Interop Edge Cases”, “Failure Modes”, “Telemetry/Observability Expectations”, “Configuration Inputs”, and “Acceptance Criteria”.
+- Use the existing spec’s vocabulary: dialog states, media states, provider profiles, test hooks, C/C++ vs Python boundary contracts, etc. :contentReference[oaicite:6]{index=6} :contentReference[oaicite:7]{index=7} :contentReference[oaicite:8]{index=8}
+
+CHAPTER 1 — PROCESS: “Define What ‘Softphone-Grade Standalone’ Actually Means”
+Intent:
+- The existing documents describe a platform and a client SDK, but do not enforce the practical endpoint requirements needed to behave like Zoiper/MicroSIP across random SIP providers. You must formalize “softphone-grade” as a set of measurable criteria.
+
+Required Behaviors (must be explicit and testable):
+1. Endpoint UA Roles:
+   - Must implement BOTH UAC and UAS behaviors (place calls and receive calls) with correct dialog/transaction handling consistent with the spec’s deterministic state machine requirements. :contentReference[oaicite:9]{index=9}
+2. Account Models:
+   - Must support multiple SIP accounts concurrently:
+     - “Registrar-based account” (REGISTER with digest).
+     - “Trunk/IP-auth account” (no REGISTER, outbound via proxy, inbound via SIP URI routing).
+     - “Provider app-plane account” (e.g., SIP Domain requiring credentials, plus possible TwiML/REST control outside core).
+   - Must support multi-tenant isolation for accounts and routing, aligned with the spec’s tenant model. :contentReference[oaicite:10]{index=10}
+3. Feature Completeness Baseline (softphone parity):
+   - Outbound call, inbound call, answer/reject, hangup.
+   - Ringback tone and early media handling (183 vs 180 normalized).
+   - Hold/resume (re-INVITE or UPDATE).
+   - DTMF (at minimum RTP telephone-event; document other modes but enforce one baseline).
+   - Transfer (attended/blind) as an extension (explicitly declare prerequisites).
+   - Mute, audio device switching, and recovery after device loss.
+4. “Works on consumer NAT” baseline:
+   - Must define keepalive policies, contact rewriting expectations, symmetric RTP behavior, ICE policy, TURN fallback, and timeouts.
+
+Nuances/Interop Edge Cases:
+- Specify that “standalone” does NOT mean “serverless”: a standalone endpoint still needs profile-driven configuration for DNS SRV/NAPTR, transport preferences, outbound proxy, and NAT policy.
+- Explicitly distinguish: “standalone softphone app” vs “standalone platform mode as registrar/proxy.” The spec mentions standalone mode but must clarify that a Zoiper-like endpoint is a separate product profile built atop the client SDK. :contentReference[oaicite:11]{index=11} :contentReference[oaicite:12]{index=12}
+
+Acceptance Criteria:
+- Define a minimal interop matrix: the endpoint must successfully register, call, and carry audio with:
+  a) a generic SIP registrar, b) a SIP trunk, c) at least one “Twilio-like” SIP interface profile.
+- Success is defined by: stable Confirmed dialog state, active media state with RTCP stats, and clean teardown with no leaked dialogs/timers. :contentReference[oaicite:13]{index=13}
+
+CHAPTER 2 — ARCHITECTURE: “Add the Missing Endpoint Subsystem Contracts”
+Intent:
+- The spec already defines C/C++ core responsibilities (SIP/RTP/SRTP/ICE/media pipeline) and Python control plane, plus a client SDK chapter. But it does not fully define endpoint-specific lifecycle, device integration, and app-level orchestration needed for a softphone.
+
+Required Architectural Additions:
+1. Endpoint Runtime Roles & Boundaries:
+   - Define a distinct “Endpoint Application Shell” layer that sits ABOVE the client SDK:
+     - Provides UI/UX or CLI (even minimal), audio device selection, account provisioning, local storage of profiles, and interaction flows.
+     - Uses the SDK’s event-driven API (onIncomingCall, onCallStateChanged, onMediaQualityChanged) as described, but must specify exact additional events needed for a softphone. :contentReference[oaicite:14]{index=14}
+2. Mandatory Endpoint Event Model:
+   - Expand events beyond general “call state changed”:
+     - Registration state: registering/registered/failed/refreshing/expired.
+     - Transport reachability: DNS resolved, proxy reachable, TLS handshake status, keepalive ok/stale.
+     - NAT/ICE: candidate gathering start/complete, selected pair, ICE restart, TURN fallback engaged, ICE failed.
+     - Audio device: device opened/closed, buffer underrun/overrun, AEC/NS/AGC status, clock drift detected.
+3. Mandatory Local Persistence Model:
+   - Define what the endpoint must persist locally:
+     - Account configurations (encrypted at rest).
+     - Provider profile selection per account.
+     - Codec preferences and per-account overrides.
+     - Last-known registration bindings (NOT reused blindly; explain safety).
+     - Diagnostic ring buffer logs for last N minutes for support.
+4. Concurrency & Threading for endpoint:
+   - The spec defines C/C++ threading and warns Python about concurrency. You must add endpoint-specific constraints:
+     - UI thread separation from media threads.
+     - Non-blocking behavior when opening devices or negotiating ICE.
+     - Deterministic event ordering guarantees delivered to the endpoint shell.
+
+Nuances/Interop Edge Cases:
+- Clarify “what Python does” in a standalone PC endpoint:
+  - For a pure softphone app, Python may be absent or minimal. If Python exists locally, it acts as a local control plane; if not, the endpoint shell directly drives the C/C++ core.
+  - Provide two deployment patterns:
+    A) “Pure native endpoint” (C/C++ core + UI shell).
+    B) “Hybrid endpoint” (C/C++ core + local Python for config + AI features).
+- Explain how this still remains consistent with the platform spec’s boundary contracts. :contentReference[oaicite:15]{index=15}
+
+Acceptance Criteria:
+- A fully described call lifecycle that includes device open/close and registration lifecycle, not just SIP dialog states.
+
+CHAPTER 3 — BUILD & RUNTIME PACKAGING: “What Zoiper/MicroSIP Already Have That You Must Specify”
+Intent:
+- The spec lists recommended libraries and mentions cross-platform abstractions, but does not define packaging, OS device backends, or minimal runtime dependencies for a standalone endpoint. :contentReference[oaicite:16]{index=16} :contentReference[oaicite:17]{index=17}
+
+Required Criteria:
+1. Audio Device Backend Abstraction:
+   - Must explicitly define pluggable backends:
+     - Windows: WASAPI
+     - macOS: CoreAudio
+     - Linux: ALSA/Pulse/PipeWire (choose baseline; support optional adapters)
+   - Specify latency targets and buffer sizes per backend, and how they interact with jitter buffer targets.
+2. Codec & DSP Packaging:
+   - Declare which codecs are “always shipped” vs “optional,” and the policy for fallback.
+   - Declare DSP modules required for acceptable user experience: AEC, NS, AGC (even if “basic”). The media chapter mentions them conceptually; this addendum must force implementable requirements and default settings selection logic. :contentReference[oaicite:18]{index=18} :contentReference[oaicite:19]{index=19}
+3. Transport & Crypto Packaging:
+   - Define how TLS trust stores are handled per OS; certificate pinning policy optional; failure behavior explicit.
+   - Define SRTP support matrix (SDES vs DTLS-SRTP) and which is baseline for non-WebRTC SIP providers (be explicit).
+4. Network Stack Packaging:
+   - Define DNS resolution behavior including SRV/NAPTR support for SIP domain discovery (or explicitly state “profile must supply outbound proxy” if not implementing discovery).
+   - Define IPv4/IPv6 policy, dual-stack, and preference controls.
+
+Acceptance Criteria:
+- A reader can build a minimal endpoint package for Windows/macOS/Linux from the spec with no hidden assumptions.
+
+CHAPTER 4 — CONFIGURATION: “Softphone Account Provisioning & Provider Profiles (Practical Form)”
+Intent:
+- The spec has provider profiles and configuration chapters, but lacks the “softphone account wizard” equivalent: the exact knobs needed to connect to arbitrary SIP services without editing code. :contentReference[oaicite:20]{index=20} :contentReference[oaicite:21]{index=21}
+
+Required Configuration Model (must be explicit):
+For EACH account, define a normalized config object with:
+1) Identity:
+   - SIP URI, auth username, display name, optional outbound caller ID rules.
+2) Registrar/Proxy:
+   - Registrar host/port, outbound proxy host/port, and “use SRV” toggle.
+3) Auth:
+   - Digest realm behavior (auto vs pinned), auth for REGISTER and separate auth for INVITE if challenged.
+4) Transport:
+   - UDP/TCP/TLS selection; TLS SNI behavior; certificate validation policy.
+5) NAT/Keepalive:
+   - Contact rewriting policy; rport/received handling; keepalive method (CRLF/OPTIONS); intervals; NAT binding refresh triggers.
+6) Media:
+   - RTP port range, symmetric RTP enable, RTCP mux policy (if used), codec priority list, DTMF method, SRTP policy.
+7) ICE/TURN:
+   - ICE enabled policy, STUN server list, TURN server list, credential injection mechanism and rotation, ICE timeouts and restart policy.
+8) Interop “Provider Quirks” toggles:
+   - 183 early media preference, PRACK requirement flag, session-timers policy, re-INVITE/UPDATE behavior.
+
+Nuances:
+- Explain how these map into provider profiles and tenant profiles without leaking vendor behavior into the core (all quirks are data/config).
+- Define safe defaults that work for the broadest range of SIP providers, and explain fallback order.
+
+Acceptance Criteria:
+- A customer can paste SIP credentials + domain and place a call using only configuration, with debug traces explaining failures.
+
+STOP POINT
+End your output here. Do NOT proceed to runtime behavior, SIP/SDP minutiae, and diagnostics yet. Those belong to the next snippet.
+
